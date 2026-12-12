@@ -241,7 +241,6 @@ function Sidebar({ onLogout, protocols: initialProtocols = null, user, mobileOpe
           <a className={`nav ${path === '/abuse' ? 'active' : ''}`} href="/abuse" onClick={onClose}><ShieldAlert size={14} /> <span>P2P Guard</span></a>
           <a className={`nav ${path === '/updates' ? 'active' : ''}`} href="/updates" onClick={onClose}><RefreshCw size={14} /> <span>Обновления</span></a>
           <a className={`nav ${path === '/network' ? 'active' : ''}`} href="/network" onClick={onClose}><Network size={14} /> <span>IP сервера</span></a>
-          <a className={`nav ${path === '/bypass' ? 'active' : ''}`} href="/bypass" onClick={onClose}><ArrowUpRight size={14} /> <span>Мимо VPN</span></a>
           {user?.is_env_admin && <a className={`nav ${path === '/account' ? 'active' : ''}`} href="/account" onClick={onClose}><Key size={14} /> <span>Пароль администратора</span></a>}
           {!IS_EASY && <a className={`nav ${path === '/audit' ? 'active' : ''}`} href="/audit" onClick={onClose}><Terminal size={14} /> <span>Audit log</span></a>}
           <a className={`nav ${path === '/backups' ? 'active' : ''}`} href="/backups" onClick={onClose}><Download size={14} /> <span>Backups</span></a>
@@ -3634,57 +3633,6 @@ function AdminPasswordPage({onLogout,user}) {
   return <Shell title="Пароль администратора" subtitle={user.username} onLogout={onLogout} user={user}><section className="card account-settings"><h2>Смена пароля</h2>{error&&<div className="warning">{error}</div>}<form onSubmit={save}><label>Текущий пароль<input name="current_password" type="password" autoComplete="current-password" required/></label><label>Новый пароль<input name="new_password" type="password" autoComplete="new-password" minLength={12} maxLength={1024} required/></label><label>Повторите новый пароль<input name="confirm_password" type="password" autoComplete="new-password" minLength={12} maxLength={1024} required/></label><p className="muted">После сохранения потребуется войти заново на всех устройствах.</p><button className="orange-btn" disabled={busy}><Key size={14}/> Сменить пароль</button></form></section></Shell>;
 }
 
-function sourceGroups(source, query) {
-  const needle=query.trim().toLowerCase();
-  const groups=source?.groups||[{id:'other',title:'Прочее',services:[{id:'other',title:'Без категории',items:source?.items||[]}]}];
-  return groups.map(group=>{
-    const services=group.services.map(service=>({...service,items:!needle||`${group.title} ${service.title}`.toLowerCase().includes(needle)?service.items:service.items.filter(item=>item.toLowerCase().includes(needle))})).filter(service=>service.items.length);
-    return {...group,services,items:[...new Set(services.flatMap(service=>service.items))]};
-  }).filter(group=>group.items.length);
-}
-
-function SourceGroupCheckbox({items,chosen,disabled,limit,onChange,label}) {
-  const input=useRef(null),count=items.filter(item=>chosen.has(item)).length,all=count===items.length;
-  useEffect(()=>{if(input.current)input.current.indeterminate=count>0&&!all},[count,all]);
-  return <input ref={input} type="checkbox" aria-label={label} checked={all} disabled={disabled||(!all&&new Set([...chosen,...items]).size>limit)} onClick={e=>e.stopPropagation()} onChange={e=>onChange(e.target.checked)}/>;
-}
-
-function BypassSourcePicker({selected={},onChange,disabled}) {
-  const [catalog,setCatalog]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(false),[tab,setTab]=useState('ipv4'),[query,setQuery]=useState('');
-  const load=async(refresh=false)=>{setLoading(true);setError('');try{setCatalog(await api('/api/routing/bypass/sources'+(refresh?'?refresh=true':'')))}catch(e){setError(e.message)}finally{setLoading(false)}};
-  useEffect(()=>{load()},[]);
-  const source=catalog?.sources?.find(s=>s.id===tab),chosen=new Set(selected[tab]||[]),groups=sourceGroups(source,query),items=[...new Set(groups.flatMap(group=>group.items))];
-  const choose=values=>onChange({...selected,[tab]:values});
-  const union=[...new Set([...chosen,...items])],limit=20000;
-  const toggle=(values,enabled)=>choose(enabled?[...new Set([...chosen,...values])]:[...chosen].filter(value=>!values.includes(value)));
-  const domainItem=item=>{
-    const family=tab==='domains'?source.items.filter(value=>value===item||value.endsWith('.'+item)):[item];
-    const single=<label key={item}><input type="checkbox" checked={chosen.has(item)} disabled={disabled} onChange={e=>toggle([item],e.target.checked)}/><span>{item}</span></label>;
-    if(family.length===1)return single;
-    return <details key={item}><summary><SourceGroupCheckbox items={family} chosen={chosen} disabled={disabled} limit={limit} label={`${item} и известные поддомены`} onChange={enabled=>toggle(family,enabled)}/><span>{item} + поддомены</span><small>{family.filter(value=>chosen.has(value)).length} / {family.length}</small></summary>{single}</details>;
-  };
-  const summary=(entry,prefix)=>{const count=entry.items.filter(item=>chosen.has(item)).length;return <><SourceGroupCheckbox items={entry.items} chosen={chosen} disabled={disabled} limit={limit} label={`${prefix} ${entry.title}`} onChange={enabled=>toggle(entry.items,enabled)}/><span className="source-group-title">{entry.title}</span><small>{count} / {entry.items.length}</small>{count>0&&<button className="source-group-clear" type="button" disabled={disabled} onClick={e=>{e.preventDefault();e.stopPropagation();toggle(entry.items,false)}}>Снять</button>}</>};
-  return <section className="bypass-sources">
-    <div className="section-head"><h2>Готовые списки ru-direct</h2><button className="copy-button" type="button" disabled={loading||disabled} onClick={()=>load(true)}><RefreshCw size={14}/> Обновить списки</button></div>
-    {(error||catalog?.error)&&<div className="warning">{error||catalog.error}</div>}
-    <div className="source-tabs" role="group" aria-label="Тип списка">{['ipv4','ipv6','domains'].map(id=><button type="button" key={id} aria-pressed={tab===id} onClick={()=>{setTab(id);setQuery('')}}>{id==='domains'?'Домены':id.toUpperCase()} · {(selected[id]||[]).length} выбрано</button>)}</div>
-    {loading&&!catalog?<p className="muted">Загрузка списков…</p>:source&&<>
-      <div className="source-tools"><input aria-label="Поиск в готовом списке" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Поиск группы, сервиса, домена или сети"/><button className="copy-button" type="button" disabled={disabled||!items.length||union.length>limit} onClick={()=>choose(union)}>{query?'Выбрать найденные':'Выбрать все'}</button><button className="copy-button" type="button" disabled={disabled||!chosen.size} onClick={()=>choose([])}>Снять выбор</button></div>
-      <div className="source-meta"><span>{source.title} · {source.count} записей</span><a href={source.url} target="_blank" rel="noopener noreferrer">Источник</a><span>{new Date(catalog.updated_at*1000).toLocaleString('ru-RU')}</span></div>
-      {tab==='domains'&&<p className="muted">Готовые группы можно выбирать целиком. Проверка большого набора доменов может занять до 3 минут. Лимит 128 записей относится только к ручным ресурсам.</p>}
-      <div className="source-category-list" key={tab}>{groups.map(group=><details className="source-category" key={group.id} open={Boolean(query)||undefined}><summary>{summary(group,'Выбрать группу')}</summary><div className="source-services">{group.services.map(service=><details className="source-service" key={service.id} open={Boolean(query)||undefined}><summary>{summary(service,'Выбрать сервис')}</summary><div className="source-items">{service.items.map(domainItem)}</div></details>)}</div></details>)}{!groups.length&&<span className="muted">Нет совпадений</span>}</div>
-    </>}
-    <p className="muted">Общие сети могут повторяться у нескольких сервисов; выбор и снятие такой сети действуют сразу во всех группах. Большие наборы импортируйте файлом.</p>
-  </section>;
-}
-
-function BypassRoutesPage({onLogout,user}) {
-  const [policy,setPolicy]=useState({enabled:false,groups:[]}),[error,setError]=useState(''),[busy,setBusy]=useState(false),[saved,setSaved]=useState(false),[loaded,setLoaded]=useState(false);
-  useEffect(()=>{api('/api/routing/bypass').then(data=>{setPolicy(data);setLoaded(true)}).catch(e=>setError(e.message))},[]);
-  const edit=(index,key,value)=>{setSaved(false);setPolicy(p=>({...p,groups:p.groups.map((g,i)=>i===index?{...g,[key]:value}:g)}))};
-  const save=async e=>{e.preventDefault();setBusy(true);setError('');setSaved(false);try{const groups=policy.groups.map(g=>({name:g.name,targets:(g.text??g.targets.join('\n')).split(/[\n,]+/).map(v=>v.trim()).filter(Boolean)}));setPolicy(await api('/api/routing/bypass',{method:'PATCH',body:JSON.stringify({enabled:policy.enabled,groups,sources:policy.sources||{}})}));setSaved(true)}catch(err){setError(err.message)}finally{setBusy(false)}};
-  return <Shell title="Мимо VPN" subtitle="Исключения для клиентских конфигураций" onLogout={onLogout} user={user}>{error&&<div className="warning">{error}</div>}<div className="warning">После изменения скачайте и заново импортируйте конфигурацию на устройства. Исключения относятся к IP-адресам; другие ресурсы на тех же IP тоже пойдут напрямую. Уже импортированные профили автоматически не меняются.</div><form onSubmit={save}><section className="bypass-toolbar"><label><input type="checkbox" disabled={!loaded || busy} checked={policy.enabled} onChange={e=>{setSaved(false);setPolicy({...policy,enabled:e.target.checked})}}/> Включить исключения</label><div className="actions"><button type="button" className="copy-button" disabled={!loaded || busy} onClick={()=>setPolicy({...policy,groups:[...policy.groups,{name:'',targets:[],text:''}]})}><Plus size={14}/> Добавить ресурс</button><button className="orange-btn" disabled={busy || !loaded}><Check size={14}/> {busy?'Проверка доменов…':'Сохранить и обновить IP'}</button></div></section>{saved&&<div className="warning">Сохранено. Обновите клиентские конфигурации. Маршрутов: {policy.route_count}.</div>}<BypassSourcePicker selected={policy.sources||{}} disabled={busy||!loaded} onChange={sources=>{setSaved(false);setPolicy({...policy,sources})}}/><h2>Ручные ресурсы</h2><div className="bypass-grid">{policy.groups.map((g,i)=><section className="card bypass-entry" key={i}><div className="section-head"><h2>Ресурс {i+1}</h2><button type="button" className="icon-button danger" title="Удалить ресурс" onClick={()=>{setSaved(false);setPolicy({...policy,groups:policy.groups.filter((_,n)=>n!==i)})}}><Trash2 size={14}/></button></div><label>Название приложения или сайта<input value={g.name} maxLength={100} onChange={e=>edit(i,'name',e.target.value)} required/></label><label>Домены, IP или сети<textarea rows={5} value={g.text??g.targets.join('\n')} onChange={e=>edit(i,'text',e.target.value)} placeholder={'example.ru\n203.0.113.0/24'} required/></label>{g.networks?.length>0&&<details><summary>IP и сети: {g.networks.length}</summary><pre>{g.networks.join('\n')}</pre></details>}</section>)}</div></form></Shell>;
-}
 
 function ServerNetworkPage({ onLogout, user }) {
   const [data, setData] = useState(null);
@@ -4360,7 +4308,6 @@ function App() {
   if (!auth.ok) return <Login onLogin={check} />;
   const isAdmin = Boolean(auth.user?.is_admin);
   if (isAdmin && auth.user?.is_env_admin && window.location.pathname === '/account') return <AdminPasswordPage onLogout={logout} user={auth.user} />;
-  if (isAdmin && window.location.pathname === '/bypass') return <BypassRoutesPage onLogout={logout} user={auth.user} />;
   if (isAdmin && window.location.pathname === '/network') return <ServerNetworkPage onLogout={logout} user={auth.user} />;
   if (IS_EASY) {
     const path = window.location.pathname;

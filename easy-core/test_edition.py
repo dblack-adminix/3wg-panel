@@ -19,6 +19,7 @@ from api_keys_store import init_api_keys, create_api_key, delete_api_key
 class EditionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.original_db = panel.DB_PATH
         cls.temp = tempfile.TemporaryDirectory()
         panel.DB_PATH = Path(cls.temp.name) / 'panel.db'
         panel.init_db()
@@ -26,6 +27,7 @@ class EditionTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        panel.DB_PATH = cls.original_db
         cls.temp.cleanup()
 
     def test_route_boundary(self):
@@ -85,6 +87,10 @@ class EditionTests(unittest.TestCase):
         self.assertEqual(panel.authenticate_user('edition-user', 'test-user-password') is not None, not panel.IS_EASY)
         token = panel.make_user_session('edition-user', 'user')
         self.assertEqual(panel.verify_user_session(token) is not None, not panel.IS_EASY)
+        with panel.db() as conn:
+            conn.execute("UPDATE panel_users SET password_hash=? WHERE username='edition-user'",
+                         (panel.password_hash('another-test-password'),))
+        self.assertIsNone(panel.verify_user_session(token))
 
     def test_api_key_lifecycle(self):
         key = create_api_key(panel.DB_PATH, 'integration-test')

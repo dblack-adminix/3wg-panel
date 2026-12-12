@@ -91,7 +91,7 @@ remove_existing_container() {
   fi
 }
 check_python_sources() {
-  python3 -m py_compile "$APP" "$BASE/app/api_keys_store.py" "$BASE/scripts/apply_api_patch.py" "$BASE/scripts/apply_dashboard_model_patch.py" "$BASE/scripts/update_runner.py"
+  python3 -m py_compile "$BASE"/app/*.py "$BASE/scripts/update_runner.py"
 }
 
 printf '\n======================================================\n'
@@ -101,9 +101,6 @@ printf '======================================================\n'
 cd "$BASE"
 ensure_node_runtime
 
-printf '\n===== Backend/API patches =====\n'
-python3 "$BASE/scripts/apply_api_patch.py"
-python3 "$BASE/scripts/apply_dashboard_model_patch.py"
 
 printf '\n===== Backend syntax check =====\n'
 check_python_sources

@@ -12,5 +12,7 @@ easy-core/.env
 easy-core/data/
 easy-core/clients/
 easy-core/backups/
+app/client_routes.py
+app/bypass_sources.py
 __pycache__/
 *.pyc
