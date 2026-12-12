@@ -143,13 +143,14 @@ if [ "$RESTART_CONTAINER" = "1" ]; then
   if docker ps -a --format '{{.Names}}' | grep -Fxq "$CONTAINER"; then
     image="$(docker inspect "$CONTAINER" --format '{{.Config.Image}}')"
     mkdir -p "$INSTALL_DIR/run"
+    bash "$INSTALL_DIR/scripts/start_runtime_broker.sh" "$INSTALL_DIR" "$CONTAINER" "$image" "$ENV_FILE"
     docker rm -f "$CONTAINER" >/dev/null
     docker run -d \
       --name "$CONTAINER" \
       --restart unless-stopped \
       --env-file "$ENV_FILE" \
       -p 127.0.0.1:18080:18080 \
-      -v /var/run/docker.sock:/var/run/docker.sock \
+      -e PANEL_RUNTIME_BROKER=1 -v "$INSTALL_DIR/broker:/broker:ro" \
       -v "$INSTALL_DIR/data:/app/data" \
       -v "$INSTALL_DIR/clients:/app/clients" \
       -v "$INSTALL_DIR/backups:/app/backups" \

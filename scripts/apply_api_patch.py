@@ -631,6 +631,11 @@ def api_tar_add_bytes(tar: tarfile.TarFile, arcname: str, payload: bytes, mode: 
 
 
 def api_container_file_bytes(container_name: str, path: str) -> bytes | None:
+    if BROKERED:
+        for protocol, cfg in PROTOCOLS.items():
+            if (container_name, path) == (cfg['container'], cfg['config_path']):
+                return (read_server_config(protocol).rstrip() + '\n').encode()
+        return None
     if not container_name or not path:
         return None
     try:
@@ -1095,18 +1100,11 @@ def api_disable_traffic_limited_peers(live: dict, counters: dict | None = None) 
 
 def api_disable_user_traffic_limited_peers() -> int:
     with db() as conn:
-        users = conn.execute(
-            """
-            SELECT id, username, traffic_limit_bytes
-            FROM panel_users
-            WHERE enabled = 1
-              AND traffic_limit_bytes > 0
-            """
-        ).fetchall()
+        users = users_with_totals(conn, limited=True)
     disabled = 0
     for panel_user in users:
         limit = int(panel_user['traffic_limit_bytes'] or 0)
-        traffic = api_user_traffic_limit_payload(int(panel_user['id']), limit)
+        traffic = api_traffic_limit_payload(limit, None, dict(panel_user))
         if not traffic['exceeded']:
             continue
         with db() as conn:
@@ -1362,63 +1360,7 @@ def api_record_traffic_snapshot(live: dict | None = None, min_interval: int = 60
 
 
 def api_record_peer_traffic_counters(live: dict | None = None) -> dict[int, dict]:
-    live = live if live is not None else api_live_maps()[0]
-    now = int(time.time())
-    with db() as conn:
-        rows = conn.execute(
-            """
-            SELECT id, protocol, public_key
-            FROM clients
-            WHERE COALESCE(deleted_at, 0) = 0
-            """
-        ).fetchall()
-        for row in rows:
-            lp = (live.get(row['protocol']) or {}).get(row['public_key'])
-            if not lp:
-                continue
-            rx = int(lp.get('rx') or 0)
-            tx = int(lp.get('tx') or 0)
-            current = conn.execute(
-                'SELECT * FROM peer_traffic_counters WHERE client_id = ?',
-                (int(row['id']),),
-            ).fetchone()
-            if current:
-                last_rx = int(current['last_rx'] or 0)
-                last_tx = int(current['last_tx'] or 0)
-                rx_delta = rx - last_rx if rx >= last_rx else rx
-                tx_delta = tx - last_tx if tx >= last_tx else tx
-                conn.execute(
-                    """
-                    UPDATE peer_traffic_counters
-                    SET protocol = ?, public_key = ?, rx_total = rx_total + ?, tx_total = tx_total + ?,
-                        last_rx = ?, last_tx = ?, updated_at = ?
-                    WHERE client_id = ?
-                    """,
-                    (row['protocol'], row['public_key'], max(0, rx_delta), max(0, tx_delta), rx, tx, now, int(row['id'])),
-                )
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO peer_traffic_counters(client_id, protocol, public_key, rx_total, tx_total, last_rx, last_tx, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (int(row['id']), row['protocol'], row['public_key'], rx, tx, rx, tx, now),
-                )
-        conn.commit()
-        counters = conn.execute('SELECT * FROM peer_traffic_counters').fetchall()
-    return {
-        int(row['client_id']): {
-            'client_id': int(row['client_id']),
-            'protocol': row['protocol'],
-            'public_key': row['public_key'],
-            'rx_total': int(row['rx_total']),
-            'tx_total': int(row['tx_total']),
-            'last_rx': int(row['last_rx']),
-            'last_tx': int(row['last_tx']),
-            'updated_at': int(row['updated_at']),
-        }
-        for row in counters
-    }
+    return record_samples(db, live if live is not None else api_live_maps()[0], int(time.time()))
 
 
 def api_traffic_history_payload(protocol: str, days: int = 30) -> dict:
@@ -1522,13 +1464,9 @@ def api_categories_payload() -> list[dict]:
 
 
 def api_panel_user_payload(row) -> dict:
-    with db() as conn:
-        count = conn.execute(
-            'SELECT COUNT(*) AS n FROM clients WHERE COALESCE(deleted_at, 0) = 0 AND owner_id = ?',
-            (int(row['id']),),
-        ).fetchone()['n']
+    count = row['peers_used']
     traffic_limit_bytes = int(row['traffic_limit_bytes']) if 'traffic_limit_bytes' in row.keys() and row['traffic_limit_bytes'] else 0
-    traffic_limit = api_user_traffic_limit_payload(int(row['id']), traffic_limit_bytes)
+    traffic_limit = api_traffic_limit_payload(traffic_limit_bytes, None, dict(row))
     expires_at = int(row['expires_at']) if 'expires_at' in row.keys() and row['expires_at'] else None
     return {
         'id': int(row['id']),
@@ -1547,7 +1485,7 @@ def api_panel_user_payload(row) -> dict:
 
 def api_panel_users_payload() -> list[dict]:
     with db() as conn:
-        rows = conn.execute('SELECT * FROM panel_users ORDER BY id DESC').fetchall()
+        rows = users_with_totals(conn)
     return [api_panel_user_payload(row) for row in rows]
 
 
@@ -1630,8 +1568,7 @@ def api_peer_diagnostics_payload(c) -> dict:
         checks.append(api_check_payload('fail', 'Protocol interface', protocol_state.get('reason') or 'protocol unavailable', protocol_state))
 
     try:
-        container = dc().containers.get(p['container'])
-        status = getattr(container, 'status', 'unknown') or 'unknown'
+        status = protocol_state.get('container_status') or 'unknown'
         checks.append(api_check_payload('ok' if status == 'running' else 'fail', 'Docker container', f"{p['container']} status: {status}", {'container': p['container'], 'status': status}))
     except Exception as exc:
         checks.append(api_check_payload('fail', 'Docker container', str(exc), {'container': p['container']}))
@@ -1794,7 +1731,7 @@ async def api_node_protocol_port_update(protocol: str, request: Request, user=De
         return api_error('Для смены порта введите подтверждение PORT', status_code=400)
     before = api_protocol_state(protocol)
     try:
-        result = change_protocol_port(protocol, port)
+        result = await run_in_threadpool(change_protocol_port, protocol, port)
     except HTTPException:
         raise
     except (docker.errors.APIError, docker.errors.NotFound, RuntimeError, OSError, ValueError) as e:
@@ -2866,7 +2803,7 @@ async def api_p2p_guard_update(request: Request, user=Depends(api_require_admin)
         'mode': data.get('mode') or before.get('mode') or 'soft',
         'allow_udp_ports': data.get('allow_udp_ports') or before.get('allow_udp_ports') or '53,123,443',
     })
-    protocols = p2p_guard_apply_all(settings)
+    protocols = await run_in_threadpool(p2p_guard_apply_all, settings)
     api_audit_log(request, user, 'p2p_guard.update', 'security', 'p2p_guard', 'P2P Guard', {'before': before, 'after': settings})
     telegram_notify(
         'P2P Guard обновлён',
@@ -2878,7 +2815,7 @@ async def api_p2p_guard_update(request: Request, user=Depends(api_require_admin)
 @app.post('/api/p2p-guard/apply')
 async def api_p2p_guard_apply(request: Request, user=Depends(api_require_admin)):
     settings = p2p_guard_settings()
-    protocols = p2p_guard_apply_all(settings)
+    protocols = await run_in_threadpool(p2p_guard_apply_all, settings)
     api_audit_log(request, user, 'p2p_guard.apply', 'security', 'p2p_guard', 'P2P Guard', {'settings': settings})
     return {'ok': True, 'settings': settings, 'protocols': protocols}
 # === 3WG P2P GUARD API END ===

@@ -17,13 +17,14 @@ git pull --ff-only
 docker build -f easy-core/Dockerfile -t "$IMAGE" .
 
 mapfile -t current_env < <(docker inspect "$CONTAINER" --format '{{range .Config.Env}}{{println .}}{{end}}')
-env_args=()
+env_file="$(mktemp)"
+trap 'rm -f "$env_file"' EXIT
 for item in "${current_env[@]}"; do
   [ -n "$item" ] || continue
   case "$item" in UPDATE_RUNNER_ENABLED=*) continue ;; esac
-  env_args+=(--env "$item")
+  printf '%s\n' "$item" >> "$env_file"
 done
-env_args+=(--env UPDATE_RUNNER_ENABLED=1)
+bash "$BASE/scripts/start_runtime_broker.sh" "$STATE_DIR" "$CONTAINER" "$IMAGE" "$env_file"
 
 old="${CONTAINER}-old-$(date +%s)"
 docker stop "$CONTAINER" >/dev/null
@@ -32,8 +33,8 @@ docker run -d \
   --name "$CONTAINER" \
   --restart unless-stopped \
   -p "$BIND_HOST:$BIND_PORT:18080" \
-  "${env_args[@]}" \
-  -v /var/run/docker.sock:/var/run/docker.sock \
+  --env-file "$env_file" -e UPDATE_RUNNER_ENABLED=1 \
+  -e PANEL_RUNTIME_BROKER=1 -v "$STATE_DIR/broker:/broker:ro" \
   -v "$STATE_DIR/data:/app/data" \
   -v "$STATE_DIR/clients:/app/clients" \
   -v "$STATE_DIR/backups:/app/backups" \

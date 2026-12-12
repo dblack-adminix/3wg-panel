@@ -540,6 +540,7 @@ fi
 
 say "Recreating container"
 mkdir -p "$INSTALL_DIR/run"
+bash "$INSTALL_DIR/scripts/start_runtime_broker.sh" "$INSTALL_DIR" "$CONTAINER" "$IMAGE"
 remove_existing_container
 mkdir -p "$INSTALL_DIR"/{data,clients,backups}
 chmod 700 "$INSTALL_DIR"/{data,clients,backups}
@@ -550,9 +551,9 @@ docker run -d \
   --name "$CONTAINER" \
   --restart unless-stopped \
   --env-file "$INSTALL_DIR/.env" \
-  -v "$INSTALL_DIR/.env:/app/.env" \
+  -v "$INSTALL_DIR/.env:/app/.env:ro" \
   -p "$BIND_HOST:$BIND_PORT:18080" \
-  -v /var/run/docker.sock:/var/run/docker.sock \
+  -e PANEL_RUNTIME_BROKER=1 -v "$INSTALL_DIR/broker:/broker:ro" \
   -v "$INSTALL_DIR/data:/app/data" \
   -v "$INSTALL_DIR/clients:/app/clients" \
   -v "$INSTALL_DIR/backups:/app/backups" \

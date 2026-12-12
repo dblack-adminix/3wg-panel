@@ -132,14 +132,15 @@ docker build -f "$BASE/app/Dockerfile" -t "$IMAGE" "$BASE"
 
 printf '\n===== Recreate 3WG Core container =====\n'
 mkdir -p "$BASE/run"
+bash "$BASE/scripts/start_runtime_broker.sh" "$BASE" "$CONTAINER" "$IMAGE"
 remove_existing_container
 docker run -d \
   --name "$CONTAINER" \
   --restart unless-stopped \
   --env-file "$BASE/.env" \
-  -v "$BASE/.env:/app/.env" \
+  -v "$BASE/.env:/app/.env:ro" \
   -p 127.0.0.1:18080:18080 \
-  -v /var/run/docker.sock:/var/run/docker.sock \
+  -e PANEL_RUNTIME_BROKER=1 -v "$BASE/broker:/broker:ro" \
   -v "$BASE/data:/app/data" \
   -v "$BASE/clients:/app/clients" \
   -v "$BASE/backups:/app/backups" \
