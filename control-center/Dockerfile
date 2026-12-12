@@ -2,6 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY control-center/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+COPY app/login_guard.py ./login_guard.py
 COPY control-center/app.py ./app.py
 COPY control-center/exit_nodes.py ./exit_nodes.py
 COPY control-center/provision ./provision

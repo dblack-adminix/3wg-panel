@@ -55,7 +55,7 @@ class PasswordTest(unittest.TestCase):
             conn.execute('CREATE TABLE panel_users(username TEXT,enabled INTEGER)')
         self.ns = dict(base64=base64,hashlib=hashlib,hmac=hmac,secrets=secrets,json=json,time=time,db=db,
                        PANEL_USER='admin',PANEL_PASSWORD='Initial-Test-Password',SESSION_SECRET='test-secret',
-                       SESSION_VERSION='v1',IS_EASY=False,SESSION_COOKIE='test',Request=object)
+                       SESSION_VERSION='v3',SESSION_TTL=43200,IS_EASY=False,SESSION_COOKIE='test',Request=object)
         self.ns['admin_user'] = lambda: {'username':'admin','is_env_admin':True,'role':'admin'}
         functions(ROOT/'app/app.py', {'panel_setting_get','panel_setting_set','password_hash','password_verify','make_user_session','verify_user_session','make_session_token','authenticate_user'}, self.ns)
 
@@ -63,6 +63,14 @@ class PasswordTest(unittest.TestCase):
         for conn in self.connections:
             conn.close()
         self.temp.cleanup()
+
+    def test_session_lifetime(self):
+        token = self.ns['make_user_session']('admin','admin')
+        self.assertNotEqual(token, self.ns['make_user_session']('admin','admin'))
+        self.assertTrue(self.ns['verify_user_session'](token))
+        self.ns['SESSION_TTL'] = -1
+        self.assertIsNone(self.ns['verify_user_session'](self.ns['make_user_session']('admin','admin')))
+        self.assertIsNone(self.ns['verify_user_session']('v2:admin:admin:legacy'))
 
     def test_core_password_change_revokes_sessions_and_env_password(self):
         self.assertIsNone(self.ns['authenticate_user']('admin','Неверный пароль'))

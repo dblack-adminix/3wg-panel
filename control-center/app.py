@@ -8,6 +8,7 @@ import re
 import secrets
 import sqlite3
 import time
+import login_guard
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -309,6 +310,7 @@ def core_styles():
 
 @app.post("/api/login")
 async def login(request: Request):
+    ticket = login_guard.reserve(request)
     data = await request.json()
     expires = int(time.time()) + 12 * 3600
     username, password = str(data.get('username', '')), str(data.get('password', ''))
@@ -324,6 +326,7 @@ async def login(request: Request):
         if not row or not valid:
             raise HTTPException(401, 'Неверный логин или пароль')
         token, role = tenant_session(row, expires), 'tenant'
+    login_guard.success(ticket)
     response = JSONResponse({"ok": True, 'role': role})
     response.set_cookie(COOKIE, token, max_age=12 * 3600, httponly=True, secure=COOKIE_SECURE, samesite="strict")
     return response

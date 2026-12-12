@@ -1,5 +1,8 @@
 """Run inside an isolated container, never against production data."""
 import os
+import tarfile
+import sqlite3
+from contextlib import closing
 import sys
 import tempfile
 import unittest
@@ -35,6 +38,42 @@ class EditionTests(unittest.TestCase):
         paths = {r.path for r in panel.app.routes}
         for path in ['/api/apikeys', '/api/telegram', '/api/monitoring', '/metrics', '/api/peers', '/api/backups', '/api/dashboard', '/client/{client_id}/download']:
             self.assertIn(path, paths)
+
+    def test_snapshot_and_restore_validation(self):
+        from unittest.mock import patch
+        root = Path(self.temp.name)
+        with patch.multiple(panel, DATA_DIR=root, BACKUPS_DIR=root.parent / (root.name + '-backups'),
+                            CLIENTS_DIR=root / 'empty-clients'):
+            self.addCleanup(panel.shutil.rmtree, panel.BACKUPS_DIR, True)
+            archive = panel.api_create_backup_archive()
+            self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+            with tempfile.TemporaryDirectory() as target:
+                panel.api_extract_backup_archive(archive, Path(target))
+                with closing(sqlite3.connect(Path(target) / 'data/panel.db')) as conn:
+                    self.assertEqual(conn.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+            for name, kind in [('data/a', tarfile.SYMTYPE), ('clients/a', tarfile.LNKTYPE),
+                               ('data/../bad', tarfile.REGTYPE), ('data/panel.db', tarfile.REGTYPE)]:
+                with self.subTest(name=name), tempfile.TemporaryDirectory() as target:
+                    with tarfile.open(archive, 'w:gz') as tar:
+                        item = tarfile.TarInfo(name)
+                        item.type = kind
+                        tar.addfile(item)
+                    with self.assertRaises(panel.HTTPException):
+                        panel.api_extract_backup_archive(archive, Path(target))
+
+    def test_login_limit(self):
+        from unittest.mock import patch
+        source = Request({'type':'http', 'client':('192.0.2.1', 1234)})
+        with patch.object(panel.login_guard.time, 'monotonic', return_value=100):
+            for _ in range(12):
+                panel.login_guard.success(panel.login_guard.reserve(source))
+            for _ in range(10):
+                panel.login_guard.reserve(source)
+            with self.assertRaises(panel.HTTPException) as error:
+                panel.login_guard.reserve(source)
+            self.assertEqual(error.exception.status_code, 429)
+        with patch.object(panel.login_guard.time, 'monotonic', return_value=161):
+            panel.login_guard.success(panel.login_guard.reserve(source))
 
     def test_owner_auth(self):
         self.assertTrue(panel.authenticate_user(panel.PANEL_USER, panel.PANEL_PASSWORD)['is_admin'])

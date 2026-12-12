@@ -309,8 +309,6 @@ def api_current_user(request: Request) -> dict | None:
     session_user = verify_user_session(cookie_token or "")
     if session_user:
         return session_user
-    if cookie_token and secrets.compare_digest(cookie_token, make_session_token()):
-        return admin_user()
     return None
 
 
@@ -691,7 +689,7 @@ def api_create_migration_bundle(include_backups: bool = False) -> Path:
 def api_create_backup_archive(reason: str = 'manual') -> Path:
     backup_dir = api_manual_backup_dir()
     ts = time.strftime('%Y-%m-%d_%H-%M-%S', time.localtime())
-    path = backup_dir / f'3wg-panel.{reason}.{ts}.tgz'
+    path = backup_dir / f'3wg-panel.{reason}.{ts}.{secrets.token_hex(4)}.tgz'
     manifest = {
         'app': '3wg-panel',
         'version': APP_VERSION,
@@ -699,31 +697,60 @@ def api_create_backup_archive(reason: str = 'manual') -> Path:
         'reason': reason,
         'includes': ['data', 'clients'],
     }
-    with tarfile.open(path, 'w:gz') as tar:
-        if DATA_DIR.exists():
-            tar.add(DATA_DIR, arcname='data', recursive=True)
-        if CLIENTS_DIR.exists():
-            tar.add(CLIENTS_DIR, arcname='clients', recursive=True)
-        payload = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
-        info = tarfile.TarInfo('manifest.json')
-        info.size = len(payload)
-        info.mtime = int(time.time())
-        tar.addfile(info, io.BytesIO(payload))
+    def include(member):
+        if not (member.isfile() or member.isdir()):
+            return None
+        if member.name == 'data/panel.db' or member.name.startswith('data/panel.db-'):
+            return None
+        return member
+
+    with tempfile.TemporaryDirectory(dir=backup_dir) as work:
+        snapshot = Path(work) / 'panel.db'
+        with closing(db()) as source, closing(sqlite3.connect(snapshot)) as dest:
+            source.backup(dest)
+        archive = Path(work) / 'backup.tmp'
+        with tarfile.open(archive, 'w:gz', compresslevel=3) as tar:
+            tar.add(DATA_DIR, arcname='data', filter=include)
+            tar.add(snapshot, arcname='data/panel.db')
+            if CLIENTS_DIR.exists():
+                tar.add(CLIENTS_DIR, arcname='clients', filter=include)
+            payload = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
+            info = tarfile.TarInfo('manifest.json')
+            info.size = len(payload)
+            info.mtime = int(time.time())
+            tar.addfile(info, io.BytesIO(payload))
+        archive.chmod(0o600)
+        archive.replace(path)
     return path
 
 
-def api_validate_backup_archive(path: Path) -> None:
+def api_extract_backup_archive(path: Path, target: Path) -> None:
     allowed_roots = {'data', 'clients', 'manifest.json'}
     try:
         with tarfile.open(path, 'r:gz') as tar:
-            for member in tar.getmembers():
+            remaining = min(1024 ** 3, shutil.disk_usage(target).free // 3)
+            for index, member in enumerate(tar):
+                remaining -= member.size
+                if index >= 50000 or remaining < 0 or member.size < 0:
+                    raise HTTPException(status_code=400, detail='Превышен лимит распаковки')
+                if not (member.isfile() or member.isdir()):
+                    raise HTTPException(status_code=400, detail='Недопустимый тип файла')
                 member_path = Path(member.name)
                 if member_path.is_absolute() or '..' in member_path.parts:
                     raise HTTPException(status_code=400, detail='Backup содержит небезопасный путь')
                 if not member_path.parts or member_path.parts[0] not in allowed_roots:
                     raise HTTPException(status_code=400, detail='Backup содержит неизвестные данные')
-    except tarfile.TarError as e:
-        raise HTTPException(status_code=400, detail=f'Некорректный backup: {e}')
+                tar.extract(member, target, filter='data')
+        snapshot = target / 'data' / 'panel.db'
+        if not snapshot.is_file():
+            raise HTTPException(status_code=400, detail='В архиве отсутствует panel.db')
+        with closing(sqlite3.connect(snapshot)) as check:
+            check.execute('PRAGMA trusted_schema=OFF')
+            if check.execute('PRAGMA quick_check').fetchone() != ('ok',):
+                raise HTTPException(status_code=400, detail='Повреждена база данных')
+            check.execute('SELECT id FROM clients LIMIT 0')
+    except (tarfile.TarError, sqlite3.Error, EOFError, OSError) as e:
+        raise HTTPException(status_code=400, detail='Некорректный backup') from e
 
 
 def api_clear_directory(path: Path) -> None:
@@ -1669,14 +1696,17 @@ async def api_auth_login(request: Request):
     data = await api_read_payload(request)
     username = str(data.get('username', ''))
     password = str(data.get('password', ''))
-    login_user = authenticate_user(username, password)
+    ticket = login_guard.reserve(request)
+    login_user = await run_in_threadpool(authenticate_user, username, password)
     if not login_user:
         return api_error('Неверный логин или пароль', status_code=401)
+    login_guard.success(ticket)
     resp = JSONResponse({'ok': True, 'authenticated': True, 'user': login_user})
     resp.set_cookie(
         SESSION_COOKIE,
         make_user_session(login_user['username'], login_user['role']),
-        max_age=60 * 60 * 24 * 30,
+        max_age=SESSION_TTL,
+        secure=COOKIE_SECURE,
         httponly=True,
         samesite='lax',
     )
@@ -1720,7 +1750,7 @@ async def api_update_run(request: Request, user=Depends(api_require_admin)):
         return api_error('Update уже выполняется', status_code=409, job=update_job_payload())
     if str(data.get('confirm', '')).strip() != runner['confirm_text']:
         return api_error(f"Для запуска нужно подтверждение {runner['confirm_text']}", status_code=400)
-    backup = api_create_backup_archive('pre-ui-update')
+    backup = await run_in_threadpool(api_create_backup_archive, 'pre-ui-update')
     api_audit_log(request, user, 'update.start', 'update', 'runner', 'host', {'backup': backup.name, 'runner': runner})
     try:
         update_runner_request('run', actor=user.get('username'), backup=backup.name)
@@ -1914,7 +1944,7 @@ def api_backups_list(user=Depends(api_require_admin)):
 
 
 @app.post('/api/backups')
-async def api_backups_create(request: Request, user=Depends(api_require_admin)):
+def api_backups_create(request: Request, user=Depends(api_require_admin)):
     path = api_create_backup_archive('manual')
     payload = api_backup_payload(path)
     api_audit_log(request, user, 'backup.create', 'backup', path.name, path.name, {'size': payload['size']})
@@ -1980,12 +2010,10 @@ async def api_backups_restore(name: str, request: Request, user=Depends(api_requ
     if str(data.get('confirm', '')).strip() != 'RESTORE':
         return api_error('Для restore нужно подтверждение RESTORE', status_code=400)
     path = api_backup_path(name)
-    api_validate_backup_archive(path)
-    pre_restore = api_create_backup_archive('pre-restore')
     tmp_dir = Path(tempfile.mkdtemp(prefix='3wg-restore-', dir=str(BACKUPS_DIR)))
     try:
-        with tarfile.open(path, 'r:gz') as tar:
-            tar.extractall(tmp_dir)
+        await run_in_threadpool(api_extract_backup_archive, path, tmp_dir)
+        pre_restore = await run_in_threadpool(api_create_backup_archive, 'pre-restore')
         data_src = tmp_dir / 'data'
         clients_src = tmp_dir / 'clients'
         if data_src.exists():

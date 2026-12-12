@@ -7,6 +7,15 @@ services:
     image: 3wg-easy-core:local
     container_name: 3wg-easy-core
     restart: unless-stopped
+    mem_limit: 512m
+    memswap_limit: 768m
+    pids_limit: 256
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     env_file: .env
     environment:
       PANEL_EDITION: easy

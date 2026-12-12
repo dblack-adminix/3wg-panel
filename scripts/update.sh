@@ -187,7 +187,12 @@ fi
 say "Recreating container"
 mkdir -p "$INSTALL_DIR/run"
 remove_existing_container
+mkdir -p "$INSTALL_DIR"/{data,clients,backups}
+chmod 700 "$INSTALL_DIR"/{data,clients,backups}
 docker run -d \
+  --security-opt=no-new-privileges \
+  --log-opt max-size=10m --log-opt max-file=3 \
+  --memory=512m --memory-swap=768m --pids-limit=256 \
   --name "$CONTAINER" \
   --restart unless-stopped \
   --env-file "$INSTALL_DIR/.env" \
